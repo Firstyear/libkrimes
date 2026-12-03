@@ -4,8 +4,8 @@ use crate::constants::PBKDF2_SHA1_ITER;
 use crate::proto::reply::KerberosReply;
 use crate::proto::{
     AuthenticationTimeBound, DerivedKey, EncTicket, EncTicketPart, EncryptedData, KdcEncryptionKey,
-    KdcPrimaryKey, KerberosTime, KrbError, LastRequestItem, Name, PreauthData, SessionKey,
-    TicketFlags,
+    KdcEncryptionProvider, KdcPrimaryKey, KerberosTime, KrbError, LastRequestItem, Name,
+    PreauthData, SessionKey, TicketFlags,
 };
 use std::time::SystemTime;
 use tracing::trace;
@@ -135,13 +135,7 @@ impl AuthenticationReplyBuilder {
             authorization_data: None,
         };
 
-        let ticket_enc_part = primary_key.encrypt_tgt(ticket_inner)?;
-
-        let ticket = EncTicket {
-            tkt_vno: 5,
-            service: self.server,
-            enc_part: ticket_enc_part,
-        };
+        let ticket = primary_key.encrypt_tgt(self.server, ticket_inner)?;
 
         let name = self.client;
 

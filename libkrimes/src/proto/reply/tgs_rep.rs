@@ -8,8 +8,8 @@ use crate::proto::reply::{EncKdcRepPart, KerberosReply, TransitedEncoding};
 use crate::proto::request::TicketGrantRequest;
 use crate::proto::time::{TicketGrantTimeBound, TicketRenewTimeBound};
 use crate::proto::{
-    DerivedKey, EncTicket, EncryptedData, KdcPrimaryKey, KerberosTime, KrbError, Name, SessionKey,
-    Ticket, TicketFlags,
+    DerivedKey, EncTicket, EncryptedData, KdcEncryptionProvider, KdcPrimaryKey, KerberosTime,
+    KrbError, Name, SessionKey, Ticket, TicketFlags,
 };
 use crypto_glue::der::{Encode, asn1::OctetString};
 use tracing::trace;
@@ -69,6 +69,7 @@ impl KerberosReplyTicketGrantBuilder {
             flags,
         }
     }
+
     pub fn build(mut self, service_key: &DerivedKey) -> Result<KerberosReply, KrbError> {
         let service_session_key = SessionKey::new();
         let service_session_key: KdcEncryptionKey = service_session_key.try_into()?;
@@ -176,13 +177,7 @@ impl KerberosReplyTicketGrantBuilder {
             authorization_data,
         };
 
-        let ticket_enc_part = service_key.encrypt_tgs(ticket_inner)?;
-
-        let ticket = EncTicket {
-            tkt_vno: 5,
-            service: self.service_name,
-            enc_part: ticket_enc_part,
-        };
+        let ticket = service_key.encrypt_tgs(self.service_name, ticket_inner)?;
 
         let client_name = self.ticket.client_name;
 
@@ -309,13 +304,7 @@ impl KerberosReplyTicketRenewBuilder {
 
         trace!(?ticket_inner);
 
-        let ticket_enc_part = primary_key.encrypt_tgs(ticket_inner)?;
-
-        let ticket = EncTicket {
-            tkt_vno: 5,
-            service: self.service_name,
-            enc_part: ticket_enc_part,
-        };
+        let ticket = primary_key.encrypt_tgt(self.service_name, ticket_inner)?;
 
         let client_name = self.ticket.client_name;
 

@@ -272,15 +272,16 @@ impl DerivedKey {
 
     pub(crate) fn encrypt_tgs(
         &self,
+        service: Name,
         ticket_inner: EncTicketPart,
-    ) -> Result<EncryptedData, KrbError> {
+    ) -> Result<EncTicket, KrbError> {
         let data = TaggedEncTicketPart(ticket_inner)
             .to_der()
             .map_err(|_| KrbError::DerEncodeEncTicketPart)?;
 
         let key_usage = 2;
 
-        match self {
+        let ticket_enc_part = match self {
             DerivedKey::Aes256CtsHmacSha196 {
                 k,
                 i: _,
@@ -288,12 +289,18 @@ impl DerivedKey {
                 kvno,
             } => {
                 let data = encrypt_aes256_cts_hmac_sha1_96(k, &data, key_usage)?;
-                Ok(EncryptedData::Aes256CtsHmacSha196 {
+                EncryptedData::Aes256CtsHmacSha196 {
                     kvno: Some(*kvno),
                     data,
-                })
+                }
             }
-        }
+        };
+
+        Ok(EncTicket {
+            tkt_vno: 5,
+            service,
+            enc_part: ticket_enc_part,
+        })
     }
 }
 
@@ -445,6 +452,16 @@ impl SessionKey {
     }
 }
 
+pub(crate) trait KdcEncryptionProvider {
+    fn encrypt_tgt(
+        &self,
+        service: Name,
+        ticket_inner: EncTicketPart,
+    ) -> Result<EncTicket, KrbError>;
+
+    fn decrypt_tgt(&self, enc_data: &EncryptedData) -> Result<EncTicketPart, KrbError>;
+}
+
 pub enum KdcPrimaryKey {
     Aes256 { k: Aes256Key, kvno: u32 },
 }
@@ -476,18 +493,19 @@ impl TryFrom<&[u8]> for KdcPrimaryKey {
     }
 }
 
-impl KdcPrimaryKey {
-    pub(crate) fn encrypt_tgt(
+impl KdcEncryptionProvider for KdcPrimaryKey {
+    fn encrypt_tgt(
         &self,
+        service: Name,
         ticket_inner: EncTicketPart,
-    ) -> Result<EncryptedData, KrbError> {
+    ) -> Result<EncTicket, KrbError> {
         let data = TaggedEncTicketPart(ticket_inner)
             .to_der()
             .map_err(|_| KrbError::DerEncodeEncTicketPart)?;
 
         let key_usage = 2;
 
-        match self {
+        let ticket_enc_part = match self {
             KdcPrimaryKey::Aes256 { k, kvno } => {
                 let data = encrypt_aes256_cts_hmac_sha1_96(k, &data, key_usage)?;
                 Ok(EncryptedData::Aes256CtsHmacSha196 {
@@ -495,28 +513,34 @@ impl KdcPrimaryKey {
                     data,
                 })
             }
-        }
+        }?;
+
+        Ok(EncTicket {
+            tkt_vno: 5,
+            service,
+            enc_part: ticket_enc_part,
+        })
     }
 
-    pub(crate) fn encrypt_tgs(
-        &self,
-        ticket_inner: EncTicketPart,
-    ) -> Result<EncryptedData, KrbError> {
-        let data = TaggedEncTicketPart(ticket_inner)
-            .to_der()
-            .map_err(|_| KrbError::DerEncodeEncTicketPart)?;
-
+    fn decrypt_tgt(&self, enc_data: &EncryptedData) -> Result<EncTicketPart, KrbError> {
         let key_usage = 2;
 
-        match self {
-            KdcPrimaryKey::Aes256 { k, kvno } => {
-                let data = encrypt_aes256_cts_hmac_sha1_96(k, &data, key_usage)?;
-                Ok(EncryptedData::Aes256CtsHmacSha196 {
-                    kvno: Some(*kvno),
-                    data,
-                })
+        let data = match (enc_data, self) {
+            (
+                EncryptedData::Aes256CtsHmacSha196 { kvno: _, data },
+                KdcPrimaryKey::Aes256 { k, kvno: _ },
+            ) => decrypt_aes256_cts_hmac_sha1_96(k, data, key_usage)?,
+            (EncryptedData::Opaque { .. }, KdcPrimaryKey::Aes256 { .. }) => {
+                return Err(KrbError::UnsupportedEncryption);
             }
-        }
+        };
+
+        TaggedEncTicketPart::from_der(&data)
+            .map_err(|err| {
+                error!(?err, "DerDecodeEncKdcRepPart");
+                KrbError::DerDecodeEncKdcRepPart
+            })
+            .map(|TaggedEncTicketPart(part)| part)
     }
 }
 
@@ -893,30 +917,6 @@ impl EncryptedData {
                 Err(KrbError::UnsupportedEncryption)
             }
         }
-    }
-
-    pub(crate) fn decrypt_enc_tgt(
-        &self,
-        primary_key: &KdcPrimaryKey,
-    ) -> Result<EncTicketPart, KrbError> {
-        let key_usage = 2;
-
-        let data = match (self, primary_key) {
-            (
-                EncryptedData::Aes256CtsHmacSha196 { kvno: _, data },
-                KdcPrimaryKey::Aes256 { k, kvno: _ },
-            ) => decrypt_aes256_cts_hmac_sha1_96(k, data, key_usage)?,
-            (EncryptedData::Opaque { .. }, KdcPrimaryKey::Aes256 { .. }) => {
-                return Err(KrbError::UnsupportedEncryption);
-            }
-        };
-
-        TaggedEncTicketPart::from_der(&data)
-            .map_err(|err| {
-                error!(?err, "DerDecodeEncKdcRepPart");
-                KrbError::DerDecodeEncKdcRepPart
-            })
-            .map(|TaggedEncTicketPart(part)| part)
     }
 
     pub fn decrypt_enc_kdc_rep(&self, base_key: &DerivedKey) -> Result<KdcReplyPart, KrbError> {

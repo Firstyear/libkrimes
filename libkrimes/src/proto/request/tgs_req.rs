@@ -11,8 +11,8 @@ use crate::asn1::{
 };
 use crate::cksum::ChecksumBuilder;
 use crate::proto::{
-    EncTicket, EncryptedData, EncryptionType, KdcEncryptedData, KdcPrimaryKey, KerberosRequest,
-    KerberosTime, KrbError, Name, Preauth, SessionKey, Ticket,
+    EncTicket, EncryptedData, EncryptionType, KdcEncryptedData, KdcEncryptionProvider,
+    KdcPrimaryKey, KerberosRequest, KerberosTime, KrbError, Name, Preauth, SessionKey, Ticket,
 };
 use crypto_glue::der::asn1::{Any, OctetString};
 use crypto_glue::rand::{RngExt, rng};
@@ -36,7 +36,6 @@ pub struct TicketGrantRequest {
     pub(crate) from: Option<SystemTime>,
     pub(crate) until: SystemTime,
     pub(crate) renew: Option<SystemTime>,
-
     pub(crate) ticket: Ticket,
 }
 
@@ -112,7 +111,7 @@ impl TicketGrantRequestUnverified {
 
         let ap_req_ticket_enc = EncryptedData::try_from(ap_req_ticket.enc_part.clone())?;
 
-        let enc_ticket_part = ap_req_ticket_enc.decrypt_enc_tgt(primary_key)?;
+        let enc_ticket_part = primary_key.decrypt_tgt(&ap_req_ticket_enc)?;
 
         trace!(?enc_ticket_part, "enc-ticket-part");
 
